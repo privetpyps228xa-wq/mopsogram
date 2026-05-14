@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Mopsogram Voice Plus</title>
+    <script src="https://www.gstatic.com/firebasejs/9.1.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.1.1/firebase-database-compat.js"></script>
+    <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.11.0.js"></script>
+    
+    <style>
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; font-family: sans-serif; }
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #0e1621; color: white; overflow: hidden; }
+        .screen { display: none; width: 100%; height: 100%; flex-direction: column; }
+        .active { display: flex !important; }
+        header { background: #17212b; height: 60px; display: flex; align-items: center; padding: 0 15px; border-bottom: 1px solid #080d13; flex-shrink: 0; }
+        .header-title { flex: 1; font-weight: bold; font-size: 18px; }
+        
+        /* Экран звонка */
+        #call-screen { position: fixed; inset: 0; background: #0e1621; z-index: 2000; display: none; flex-direction: column; align-items: center; justify-content: center; }
+        .call-ava { 
+            width: 130px; height: 130px; background: #5288c1; border-radius: 50%; 
+            font-size: 55px; display: flex; align-items: center; justify-content: center; 
+            margin-bottom: 20px; transition: box-shadow 0.1s ease; /* Быстрая реакция на голос */
+        }
+        .c-btns { display: flex; gap: 40px; margin-top: 60px; }
+        .btn-circle { width: 70px; height: 70px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 30px; border: none; cursor: pointer; }
+        .btn-accept { background: #4caf50; color: white; }
+        .btn-decline { background: #f44336; color: white; }
+
+        /* Чат и список */
+        #msgs { flex: 1; overflow-y: auto; padding: 15px; background: #0e1621 url('https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png'); background-size: 500px; background-blend-mode: overlay; display: flex; flex-direction: column; }
+        .msg { padding: 8px 14px; border-radius: 14px; max-width: 85%; margin-bottom: 5px; background: #182533; align-self: flex-start; word-wrap: break-word; }
+        .my { align-self: flex-end; background: #2b5278; }
+        .input-bar { background: #17212b; padding: 10px; display: flex; gap: 10px; }
+        .input-bar input { flex: 1; background: #242f3d; border: none; padding: 12px; color: white; border-radius: 25px; outline: none; }
+    </style>
+</head>
+<body>
+
+    <div id="call-screen">
+        <div class="call-ava" id="call-ava-char">?</div>
+        <h2 id="call-name">Имя</h2>
+        <p id="call-status" style="color:#6ab3f3;">Соединение...</p>
+        <div class="c-btns">
+            <button class="btn-circle btn-accept" id="accept-ui" onclick="answerCall()">📞</button>
+            <button class="btn-circle btn-decline" onclick="endCall()">✖</button>
+        </div>
+    </div>
+
+    <div id="screen-login" class="screen active" style="justify-content:center; align-items:center;">
+        <div style="background:#17212b; padding:30px; border-radius:15px; text-align:center; width:85%;">
+            <h2>Mopsogram</h2>
+            <input type="text" id="my-nick" placeholder="Твой ник">
+            <button onclick="login()" style="width:100%; padding:12px; background:#5288c1; border:none; border-radius:8px; color:white; font-weight:bold;">ВОЙТИ</button>
+        </div>
+    </div>
+
+    <div id="screen-list" class="screen">
+        <header><div class="header-title">Mopsogram</div><div onclick="logout()" style="color:#ff5252">Выйти</div></header>
+        <div id="chat-list" style="flex:1; overflow-y:auto;"></div>
+        <div style="position:fixed; bottom:25px; right:20px; width:56px; height:56px; background:#5288c1; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:26px;" onclick="addFriend()">✎</div>
+    </div>
+
+    <div id="screen-chat" class="screen">
+        <header>
+            <div onclick="showList()" style="margin-right:15px; color:#6ab3f3; font-size:26px;">←</div>
+            <div class="header-title" id="chat-title">Чат</div>
+            <div onclick="initiateCall()" style="color:#6ab3f3; font-size:24px; cursor:pointer;">📞</div>
+        </header>
+        <div id="msgs"></div>
+        <div class="input-bar">
+            <input type="text" id="msg-input" placeholder="Сообщение...">
+            <button onclick="sendMsg()" style="background:none; border:none; color:#6ab3f3; font-size:26px;">➤</button>
+        </div>
+    </div>
+
+<script>
+    const AGORA_APP_ID = "6658a6b672bf43fb9a9f2daec60efe06";
+    const firebaseConfig = {
+        apiKey: "AIzaSyC1-FO7vlYtLIfwvDQ1fyQeOeVxrSEMDqk",
+        authDomain: "mopsogram.firebaseapp.com",
+        databaseURL: "https://mopsogram-default-rtdb.firebaseio.com", 
+        projectId: "mopsogram",
+    };
+
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
+
+    let myNick = localStorage.getItem('m_me') || "";
+    let friends = JSON.parse(localStorage.getItem('m_frs') || "[]");
+    let curChat = "", curFriend = "", localAudioTrack = null, volInterval = null;
+
+    if(myNick) startApp();
+
+    function login() {
+        const n = document.getElementById('my-nick').value.trim().toLowerCase();
+        if(n) { myNick = n; localStorage.setItem('m_me', n); startApp(); }
+    }
+
+    function startApp() {
+        showScreen('screen-list');
+        renderList();
+        listenForCalls();
+        client.enableAudioVolumeIndicator(); // Включаем датчик громкости
+    }
+
+    // Слушатель громкости
+    client.on("volume-indicator", volumes => {
+        const ava = document.getElementById('call-ava-char');
+        volumes.forEach((volume) => {
+            // Если громкость выше 5 (чтобы не дергалось от шума)
+            if (volume.level > 5) {
+                let s = volume.level * 0.8; // Коэффициент пульсации
+                ava.style.boxShadow = `0 0 ${s}px ${s/2}px rgba(82, 136, 193, 0.6)`;
+            } else {
+                ava.style.boxShadow = "none";
+            }
+        });
+    });
+
+    async function initiateCall() {
+        showCallUI(curFriend, "Исходящий звонок...");
+        document.getElementById('accept-ui').style.display = 'none';
+        db.ref('calls/' + curFriend).set({ from: myNick, channel: curChat, type: 'offer' });
+        await joinChannel();
+    }
+
+    function listenForCalls() {
+        db.ref('calls/' + myNick).on('value', async (s) => {
+            const data = s.val();
+            if(data && data.type === 'offer') {
+                showCallUI(data.from, "Входящий звонок...");
+                document.getElementById('accept-ui').style.display = 'flex';
+                curChat = data.channel; curFriend = data.from;
+            } else if (!data) {
+                closeCallUI();
+                if(client) await client.leave();
+            }
+        });
+    }
+
+    async function answerCall() {
+        document.getElementById('call-status').innerText = "В разговоре";
+        document.getElementById('accept-ui').style.display = 'none';
+        await joinChannel();
+    }
+
+    async function joinChannel() {
+        try {
+            await client.join(AGORA_APP_ID, curChat, null, null);
+            localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack();
+            await client.publish([localAudioTrack]);
+            client.on("user-published", async (user, mediaType) => {
+                await client.subscribe(user, mediaType);
+                if (mediaType === "audio") user.audioTrack.play();
+            });
+        } catch (e) { console.error(e); }
+    }
+
+    async function endCall() {
+        db.ref('calls/' + myNick).remove();
+        db.ref('calls/' + curFriend).remove();
+        if(localAudioTrack) { localAudioTrack.stop(); localAudioTrack.close(); }
+        await client.leave();
+        closeCallUI();
+    }
+
+    function showCallUI(name, status) {
+        document.getElementById('call-screen').style.display = 'flex';
+        document.getElementById('call-name').innerText = name;
+        document.getElementById('call-ava-char').innerText = name[0].toUpperCase();
+        document.getElementById('call-status').innerText = status;
+    }
+
+    function closeCallUI() { document.getElementById('call-screen').style.display = 'none'; }
+    function renderList() {
+        const c = document.getElementById('chat-list'); c.innerHTML = "";
+        friends.forEach(f => {
+            const d = document.createElement('div');
+            d.style = "padding:15px; border-bottom:1px solid #1c2938; display:flex; align-items:center;";
+            d.innerHTML = `<div style="width:40px; height:40px; border-radius:50%; background:#5288c1; margin-right:15px; display:flex; align-items:center; justify-content:center;">${f[0].toUpperCase()}</div><b>${f}</b>`;
+            d.onclick = () => openChat(f);
+            c.appendChild(d);
+        });
+    }
+
+    function addFriend() {
+        const f = prompt("Ник друга:");
+        if(f && f.toLowerCase() !== myNick) {
+            if(!friends.includes(f.toLowerCase())) { friends.push(f.toLowerCase()); localStorage.setItem('m_frs', JSON.stringify(friends)); }
+            renderList(); openChat(f.toLowerCase());
+        }
+    }
+
+    function openChat(f) {
+        curFriend = f; curChat = [myNick, f].sort().join("_");
+        document.getElementById('chat-title').innerText = f;
+        document.getElementById('msgs').innerHTML = "";
+        showScreen('screen-chat');
+        db.ref('chats/' + curChat).off();
+        db.ref('chats/' + curChat).on('child_added', (s) => {
+            const d = s.val();
+            const div = document.createElement('div');
+            div.className = 'msg ' + (d.s === myNick ? 'my' : 'fr');
+            div.innerText = d.t;
+            document.getElementById('msgs').appendChild(div);
+            document.getElementById('msgs').scrollTop = document.getElementById('msgs').scrollHeight;
+        });
+    }
+
+    function showList() { showScreen('screen-list'); }
+    function showScreen(id) { document.querySelectorAll('.screen').forEach(s => s.classList.remove('active')); document.getElementById(id).classList.add('active'); }
+    function sendMsg() {
+        const i = document.getElementById('msg-input');
+        if(i.value.trim()) { db.ref('chats/' + curChat).push({ s: myNick, t: i.value.trim() }); i.value = ""; }
+    }
+    function logout() { localStorage.clear(); location.reload(); }
+</script>
+</body>
+</html>
+
